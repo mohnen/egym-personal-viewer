@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- uv project management: `pyproject.toml` + `uv.lock` declare a
+  Windows-only `tzdata` runtime dependency and a `dev` group with the
+  pinned MCP SDK and pytest, so `uv sync` + `uv run` cover the whole
+  test suite. The `mcp_server.py` PEP 723 header is gone; the project
+  environment supplies the SDK instead.
+
+### Changed
+- `fetch.py` talks to the APIs through a `requests.Session`: automatic
+  cookie handling, GET retries with backoff on transient failures, and
+  connect/read timeouts (previously `urllib` with no timeout).
+- `serve.py` is now a Starlette app under uvicorn: `POST /refresh` runs
+  the fetch on a worker thread instead of blocking the single-threaded
+  server for every request, failures return 500 with the fetch message,
+  and the cross-process fetch lock uses `filelock` instead of
+  hand-rolled msvcrt/fcntl calls. New `--host` flag; the default bind
+  moved from all interfaces to 127.0.0.1.
+- Tests moved from unittest to pytest and gained coverage for the
+  `/refresh` endpoint.
 - Optional muscle imbalance, flexibility, activity level, and all available
   latest body measurement snapshots in syncs and JSON outputs, with cached
   fallback on request failure and a `get_extra_metrics` MCP query tool.

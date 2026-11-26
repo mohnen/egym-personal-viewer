@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.10"
-# dependencies = ["mcp==2.3.0"]
-# ///
 """Read-only eGym queries over Streamable HTTP, with an optional data refresh."""
 from __future__ import annotations
 

@@ -24,11 +24,13 @@ import math
 import os
 import sys
 import tempfile
-import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 HERE = Path(__file__).resolve().parent
 DATA_DIR = HERE / "data"
@@ -125,33 +127,47 @@ def build_base(brand: str) -> str:
     return f"https://{brand.lower()}.netpulse.com"
 
 
-def login(base: str, username: str, password: str) -> tuple[str, str]:
-    data = urllib.parse.urlencode({
-        "username": username,
-        "password": password,
-        "relogin": "false",
-    }).encode()
-    req = urllib.request.Request(
-        f"{base}/np/exerciser/login",
-        data=data,
-        method="POST",
-        headers={**HEADERS_BASE, "Content-Type": "application/x-www-form-urlencoded"},
+REQUEST_TIMEOUT = (10, 60)  # connect, read — seconds
+
+
+def make_session() -> requests.Session:
+    """Session carrying the app's headers, login cookies, and GET retries."""
+    session = requests.Session()
+    session.headers.update(HEADERS_BASE)
+    retries = Retry(
+        total=3, backoff_factor=1.0,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=frozenset({"GET"}), raise_on_status=False,
     )
-    with urllib.request.urlopen(req) as resp:
-        cookies = resp.headers.get_all("Set-Cookie") or []
-        body = json.loads(resp.read())
-    cookie_header = "; ".join(c.split(";", 1)[0] for c in cookies)
-    return body["uuid"], cookie_header
+    session.mount("https://", HTTPAdapter(max_retries=retries))
+    return session
 
 
-def fetch(url: str, cookie: str) -> dict:
-    req = urllib.request.Request(url, headers={**HEADERS_BASE, "Cookie": cookie})
+def login(session: requests.Session, base: str, username: str, password: str) -> str:
+    resp = session.post(
+        f"{base}/np/exerciser/login",
+        data={"username": username, "password": password, "relogin": "false"},
+        timeout=REQUEST_TIMEOUT,
+    )
     try:
-        with urllib.request.urlopen(req) as resp:
-            return json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        body = e.read().decode(errors="replace")
-        raise RuntimeError(f"HTTP {e.code} from {url}\nbody: {body[:500]}") from None
+        resp.raise_for_status()
+    except requests.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.response.status_code} from {resp.url}\nbody: {e.response.text[:500]}") from None
+    # The login cookie authenticates requests on BOTH the netpulse
+    # subdomain and mobile-api.int.api.egym.com. The session's cookie jar
+    # would scope it to netpulse only, so pin it as a default header —
+    # for netpulse requests the jar writes an equivalent header anyway.
+    session.headers["Cookie"] = "; ".join(f"{c.name}={c.value}" for c in resp.cookies)
+    return resp.json()["uuid"]
+
+
+def fetch(session: requests.Session, url: str) -> dict:
+    try:
+        resp = session.get(url, timeout=REQUEST_TIMEOUT)
+        resp.raise_for_status()
+        return resp.json()
+    except requests.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.response.status_code} from {url}\nbody: {e.response.text[:500]}") from None
 
 
 def rfc3339(dt: datetime) -> str:
@@ -159,43 +175,43 @@ def rfc3339(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def get_workouts(base: str, user_id: str, cookie: str, start: datetime, end: datetime) -> dict:
+def get_workouts(session: requests.Session, base: str, user_id: str, start: datetime, end: datetime) -> dict:
     url = (
         f"{base}/workouts/api/workouts/v2.3/exercisers/{user_id}/workouts"
         f"?completedAfter={rfc3339(start)}&completedBefore={rfc3339(end)}"
     )
-    return fetch(url, cookie)
+    return fetch(session, url)
 
 
-def get_bio_age(user_id: str, cookie: str) -> dict:
+def get_bio_age(session: requests.Session, user_id: str) -> dict:
     url = f"{EGYM_API}/analysis/api/v1.0/exercisers/{user_id}/bioage"
     try:
-        return fetch(url, cookie)
+        return fetch(session, url)
     except Exception as e:
         print(f"  bio-age fetch failed: {e}", file=sys.stderr)
         return {}
 
 
-def get_strength_history(user_id: str, cookie: str, start: datetime, end: datetime) -> dict:
+def get_strength_history(session: requests.Session, user_id: str, start: datetime, end: datetime) -> dict:
     """All strength-test records in date range. Dates are LocalDate (YYYY-MM-DD), not RFC3339."""
     url = (
         f"{EGYM_API}/measurements/api/v1.0/exercisers/{user_id}/strength"
         f"?startDate={start.date().isoformat()}&endDate={end.date().isoformat()}"
     )
     try:
-        return fetch(url, cookie)
+        return fetch(session, url)
     except Exception as e:
         print(f"  strength fetch failed: {e}", file=sys.stderr)
         return {"strengthMeasurements": []}
 
 
-def get_extra_metrics(user_id: str, cookie: str, existing: dict) -> dict:
+def get_extra_metrics(session: requests.Session, user_id: str, existing: dict) -> dict:
     """Refresh independent snapshots; failed requests retain the last good value."""
     snapshots = {}
     for key, (service, endpoint, expected_type) in EXTRA_METRICS.items():
         print(f"Fetching {key.replace('_', ' ')} ...", file=sys.stderr)
         try:
-            result = fetch(f"{EGYM_API}/{service}/api/v1.0/exercisers/{user_id}/{endpoint}", cookie)
+            result = fetch(session, f"{EGYM_API}/{service}/api/v1.0/exercisers/{user_id}/{endpoint}")
             if not isinstance(result, expected_type):
                 raise ValueError(f"expected {expected_type.__name__} response")
             if key == "muscle_imbalances" and not isinstance(result.get("muscleImbalances"), list):
@@ -207,7 +223,7 @@ def get_extra_metrics(user_id: str, cookie: str, existing: dict) -> dict:
     return snapshots
 
 
-def get_body_weight_history(user_id: str, cookie: str, start: datetime, end: datetime,
+def get_body_weight_history(session: requests.Session, user_id: str, start: datetime, end: datetime,
                             timezone_name: str) -> list | None:
     """Daily body weights; None means a failed request, not an empty history."""
     query = urllib.parse.urlencode({
@@ -216,7 +232,7 @@ def get_body_weight_history(user_id: str, cookie: str, start: datetime, end: dat
         "timezone": timezone_name,
     })
     try:
-        result = fetch(f"{EGYM_API}/measurements/api/v1.0/exercisers/{user_id}/body/history?{query}", cookie)
+        result = fetch(session, f"{EGYM_API}/measurements/api/v1.0/exercisers/{user_id}/body/history?{query}")
         if not isinstance(result, list):
             raise ValueError("expected a list of body measurement histories")
         return result
@@ -552,8 +568,9 @@ def main() -> None:
     existing_strength: list = list(existing.get("strength") or [])
     existing_bio_age = existing.get("bio_age") or {}
 
+    session = make_session()
     print(f"Logging in as {username} at {base} ...", file=sys.stderr)
-    user_id, cookie = login(base, username, password)
+    user_id = login(session, base, username, password)
     print(f"Logged in. userId={user_id}", file=sys.stderr)
 
     end = datetime.now(timezone.utc) + timedelta(days=1)
@@ -608,7 +625,7 @@ def main() -> None:
         cur_start = max(cur_end - timedelta(days=365), workout_start)
         print(f"Fetching {cur_start.date()} -> {cur_end.date()} ...", file=sys.stderr)
         try:
-            resp = get_workouts(base, user_id, cookie, cur_start, cur_end)
+            resp = get_workouts(session, base, user_id, cur_start, cur_end)
         except Exception as e:
             print(f"  error: {e}", file=sys.stderr)
             cur_end = cur_start
@@ -660,7 +677,7 @@ def main() -> None:
         f"Fetching strength history {strength_start.date()} -> {end.date()} ...",
         file=sys.stderr,
     )
-    strength_resp = get_strength_history(user_id, cookie, strength_start, end)
+    strength_resp = get_strength_history(session, user_id, strength_start, end)
     new_strength = strength_resp.get("strengthMeasurements", [])
 
     def _skey(s: dict) -> tuple:
@@ -685,13 +702,13 @@ def main() -> None:
     # Bio-age is a single snapshot; refetch it. Keep the prior value if the
     # call fails so we don't blank it out.
     print("Fetching bio-age ...", file=sys.stderr)
-    bio_age = get_bio_age(user_id, cookie) or existing_bio_age
+    bio_age = get_bio_age(session, user_id) or existing_bio_age
 
     latest_workout = max((w for w in all_workouts if w.get("timezone")),
                          key=lambda w: w.get("completedAt") or "", default={})
     body_timezone = args.timezone or latest_workout.get("timezone") or existing.get("body_weight_timezone") or "UTC"
     print(f"Fetching body-weight history ({body_timezone}) ...", file=sys.stderr)
-    fresh_body_weight = get_body_weight_history(user_id, cookie, full_earliest, end, body_timezone)
+    fresh_body_weight = get_body_weight_history(session, user_id, full_earliest, end, body_timezone)
     existing_body_weight = existing.get("body_weight") or []
     if fresh_body_weight is None:
         body_weight = existing_body_weight
@@ -702,7 +719,7 @@ def main() -> None:
     else:
         body_weight = merge_body_weight(existing_body_weight, fresh_body_weight)
     print(f"  {len(flatten_body_weight(body_weight))} daily body weights", file=sys.stderr)
-    extra_metrics = get_extra_metrics(user_id, cookie, existing)
+    extra_metrics = get_extra_metrics(session, user_id, existing)
     write_outputs(user_id, brand, all_workouts, strength, bio_age, body_weight, body_timezone, extra_metrics)
 
 

@@ -20,16 +20,20 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import errno
-import http.server
 import json
-import socketserver
 import subprocess
 import sys
 import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+
+from filelock import FileLock, Timeout as FileLockTimeout
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data" / "workouts.json"
@@ -139,50 +143,25 @@ def should_fetch_on_start(force: bool = False, now: datetime | None = None) -> t
     return False, f"{stale_reason}; {refetch_reason}"
 
 
-def _fetch_file_lock(lock_file, *, unlock: bool = False) -> None:
-    """Lock without waiting, or unlock, using the platform's stdlib API.
-
-    Windows locks the first byte (which may be beyond EOF); Unix locks the
-    whole file. Contention raises BlockingIOError on either platform.
-    """
-    if sys.platform == "win32":
-        import msvcrt
-
-        lock_file.seek(0)
-        try:
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
-        except OSError as exc:
-            if not unlock and exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                raise BlockingIOError(exc.errno, "Another process is fetching") from exc
-            raise
-    else:
-        import fcntl
-
-        fcntl.flock(lock_file, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
 def run_fetch() -> str | None:
     """Run fetch.py as a subprocess so it has its own argv/globals and its
     failures can't take down the serve process. Return None on success or
     a failure/busy message for callers that need to report the outcome."""
     DATA.parent.mkdir(parents=True, exist_ok=True)
-    with (DATA.parent / ".fetch.lock").open("a+b") as lock_file:
-        try:
-            _fetch_file_lock(lock_file)
-        except BlockingIOError:
-            print("[serve] skipping fetch: another process is fetching", file=sys.stderr)
-            return "A fetch is already running"
-        try:
+    lock = FileLock(str(DATA.parent / ".fetch.lock"), timeout=0)
+    try:
+        with lock:
             result = subprocess.run(
                 [sys.executable, str(HERE / "fetch.py")],
                 cwd=HERE,
                 check=False,
             )
-            if result.returncode != 0:
-                print("[serve] fetch failed; continuing with existing data", file=sys.stderr)
-                return f"Fetch failed (exit code {result.returncode}); continuing with existing data"
-        finally:
-            _fetch_file_lock(lock_file, unlock=True)
+    except FileLockTimeout:
+        print("[serve] skipping fetch: another process is fetching", file=sys.stderr)
+        return "A fetch is already running"
+    if result.returncode != 0:
+        print("[serve] fetch failed; continuing with existing data", file=sys.stderr)
+        return f"Fetch failed (exit code {result.returncode}); continuing with existing data"
 
 
 def refetch_loop() -> None:
@@ -206,41 +185,36 @@ def refetch_loop() -> None:
             print(f"[serve] refetch tick failed: {e!r}; will retry next interval", file=sys.stderr)
 
 
-class ViewerHandler(http.server.SimpleHTTPRequestHandler):
-    """Static file server plus a POST /refresh endpoint.
+async def refresh(request) -> JSONResponse:
+    """POST /refresh — run fetch.py in a worker thread so static file
+    requests aren't blocked for the duration of a sync.
 
-    /refresh runs fetch.py synchronously and returns 200 on success or 409 if
-    a fetch is already in flight. Auth is intentionally not handled here —
-    front the server with a reverse proxy (nginx/caddy basic-auth, Tailscale,
-    etc.) before exposing it beyond localhost.
+    Auth is intentionally not handled here — front the server with a
+    reverse proxy (nginx/caddy basic-auth, Tailscale, etc.) before
+    exposing it beyond localhost.
     """
+    if not FETCH_LOCK.acquire(blocking=False):
+        return JSONResponse({"status": "busy", "message": "a fetch is already running"}, status_code=409)
+    try:
+        print("[serve] refresh requested via /refresh", file=sys.stderr)
+        failure = await run_in_threadpool(run_fetch)
+    finally:
+        FETCH_LOCK.release()
+    if failure:
+        return JSONResponse({"status": "error", "message": failure}, status_code=500)
+    return JSONResponse({"status": "ok"})
 
-    def _json(self, status: int, payload: dict) -> None:
-        body = json.dumps(payload).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
 
-    def do_POST(self) -> None:  # noqa: N802 — http.server API
-        if self.path.split("?", 1)[0] != "/refresh":
-            self.send_error(404, "Not found")
-            return
-        if not FETCH_LOCK.acquire(blocking=False):
-            self._json(409, {"status": "busy", "message": "a fetch is already running"})
-            return
-        try:
-            print("[serve] refresh requested via /refresh", file=sys.stderr)
-            run_fetch()
-        finally:
-            FETCH_LOCK.release()
-        self._json(200, {"status": "ok"})
+def create_app() -> Starlette:
+    return Starlette(routes=[
+        Route("/refresh", refresh, methods=["POST"]),
+        Mount("/", app=StaticFiles(directory=HERE, html=True)),
+    ])
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--force", action="store_true", help="always fetch before serving")
     p.add_argument("--no-fetch", action="store_true", help="never fetch")
@@ -257,15 +231,10 @@ def main() -> None:
         hours = REFETCH_INTERVAL_SECONDS / 3600
         print(f"[serve] periodic refetch armed (every {hours:g}h while today's workout is incomplete)", file=sys.stderr)
 
-    # Serve from the project root so index.html can read data/workouts.json.
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("", args.port), ViewerHandler) as httpd:
-        url = f"http://localhost:{args.port}/"
-        print(f"[serve] viewer at {url}  (Ctrl+C to stop)", file=sys.stderr)
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            print("\n[serve] bye", file=sys.stderr)
+    print(f"[serve] viewer at http://{args.host}:{args.port}/  (Ctrl+C to stop)", file=sys.stderr)
+    import uvicorn
+
+    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

@@ -5,8 +5,9 @@ workout history, strength tests, and bio-age data. One Python script
 pulls your data from your gym's mobile-app backend; a single static HTML
 page charts it in your browser.
 
-- Browser viewer: zero runtime dependencies beyond Python 3.9+ stdlib
-- No database, no build step, no server-side code
+- Managed by [uv](https://docs.astral.sh/uv/) — `uv sync` installs the
+  locked dependencies (requests, Starlette/uvicorn, filelock)
+- No database, no build step — `index.html` is served as-is
 - Dark and light themes, `lb` / `kg` toggle, rolling 7d / 30d / 90d / All windows
 
 <picture>
@@ -24,7 +25,7 @@ python3 -m http.server 8765
 ```
 
 Writes deterministic mock data to `data/workouts.json` for a fictional
-"DEMO_GYM" user. Run `python3 fetch.py` to replace with your real data.
+"DEMO_GYM" user. Run `uv run fetch.py` to replace with your real data.
 
 ## ⚠️ Disclaimer / No Warranty
 
@@ -61,38 +62,32 @@ and liability.
 
 ## Prerequisites
 
-- **Python 3.9 or newer** (stdlib only — no `pip install` required).
+- **[uv](https://docs.astral.sh/uv/)** — it fetches a suitable Python
+  (3.9+) and installs the locked dependencies. Install it via
+  `winget install astral-sh.uv`, `brew install uv`, or the
+  [install script](https://docs.astral.sh/uv/getting-started/installation/).
 - A member account at a gym that runs on the **Netpulse** / **eGym**
   platform. If your gym's app shows `*.netpulse.com` in its address or
   network traffic, you're in the right place.
 
-### Checking your Python version
+### Environment (uv-managed)
+
+`pyproject.toml` declares the runtime dependencies — `requests` for the
+API client, `starlette`/`uvicorn` and `filelock` for the serving side,
+and a Windows-only `tzdata` (the IANA database that `zoneinfo` needs) —
+plus a `dev` group with the pinned MCP SDK and pytest, all locked in
+`uv.lock`.
 
 ```bash
-python3 --version
+uv sync            # create .venv and install the locked deps
+uv run serve.py    # run anything without activating the venv
+uv run pytest      # full test suite
 ```
 
-Should print `Python 3.9.x` or higher. If not:
-
-- **macOS:** `brew install python@3.12`
-- **Ubuntu/Debian:** `sudo apt install python3`
-- **Windows:** [python.org](https://www.python.org/downloads/)
-
-### (Optional) Using a virtual environment
-
-You don't strictly need one for the browser viewer — it has **zero
-third-party dependencies** — but if you prefer to isolate Python runtimes:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate        # macOS / Linux
-# or on Windows:  .venv\Scripts\activate
-
-python3 --version                # should now print the venv's Python
-```
-
-`.venv/` is git-ignored. When you're done, `deactivate` returns to your
-system Python.
+You can also activate `.venv` the usual way and invoke `python`/`pytest`
+directly. The demo path stays dependency-free: `generate_demo.py` is
+stdlib-only, and `python3 -m http.server` can still serve the static
+viewer (without the `/refresh` endpoint).
 
 ## Quickstart
 
@@ -105,7 +100,7 @@ cp settings.json.example settings.json
 $EDITOR settings.json     # fill in brand, username, password
 
 # 2. Launch the viewer (auto-fetches if data is stale, then serves on :8765)
-python3 serve.py
+uv run serve.py
 # open http://localhost:8765/
 ```
 
@@ -114,17 +109,18 @@ last synced before today, or today's workout is still due for a scheduled
 retry. Useful flags:
 
 ```bash
-python3 serve.py --force       # always fetch, even if fresh
-python3 serve.py --no-fetch    # serve only, skip the staleness check
-python3 serve.py --port 9000   # different port
+uv run serve.py --force       # always fetch, even if fresh
+uv run serve.py --no-fetch    # serve only, skip the staleness check
+uv run serve.py --port 9000   # different port
+uv run serve.py --host 0.0.0.0  # listen on all interfaces (default: loopback)
 ```
 
 You can still run the pieces separately:
 
 ```bash
-python3 fetch.py               # just refresh the data
-python3 fetch.py --reflatten   # rebuild workouts.json/csv from cached raw, no login
-python3 -m http.server 8765    # just serve (no fetch)
+uv run fetch.py               # just refresh the data
+uv run fetch.py --reflatten   # rebuild workouts.json/csv from cached raw, no login
+python3 -m http.server 8765   # just serve (no fetch, no /refresh)
 ```
 
 `--reflatten` re-derives the flattened files from `data/workouts_raw.json`
@@ -152,9 +148,9 @@ for daily weigh-ins and the selected machine's 1RM tests. It follows the
 existing range, unit, and theme controls. Markdown exports include weigh-ins.
 Run a fresh fetch once to backfill history; older saved files still work.
 
-Only the MCP server requires **uv and Python 3.10+**. Its pinned SDK
-dependency is installed by `uv run`; the viewer and fetch scripts remain
-stdlib-only.
+Only the MCP server requires **Python 3.10+**. Its pinned SDK lives in
+the `dev` dependency group in `pyproject.toml`, so `uv run mcp_server.py`
+and the full test suite work after `uv sync`.
 
 ```sh
 export EGYM_MCP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
@@ -175,8 +171,8 @@ Credentials can come from any of these sources, highest precedence first:
 
 | Source           | Example                                                                                     |
 | ---------------- | ------------------------------------------------------------------------------------------- |
-| CLI flags        | `python3 fetch.py --brand X --username me@x.com --password 'pw'`                            |
-| Environment vars | `EGYM_BRAND=X EGYM_USERNAME=me EGYM_PASSWORD=pw python3 fetch.py`                           |
+| CLI flags        | `uv run fetch.py --brand X --username me@x.com --password 'pw'`                            |
+| Environment vars | `EGYM_BRAND=X EGYM_USERNAME=me EGYM_PASSWORD=pw uv run fetch.py`                           |
 | `settings.json`  | `{"egym": {"brand": "...", "username": "...", "password": "..."}}`                         |
 
 `settings.json` is git-ignored by default. `settings.json.example` is the
@@ -197,7 +193,7 @@ machine where you're signed in to `op`:
    (and prompts 1Password for approval):
 
 ```bash
-op run --env-file egym.op.env -- python3 serve.py
+op run --env-file egym.op.env -- uv run serve.py
 ```
 
 `serve.py` passes its environment to the `fetch.py` it spawns, so the
@@ -262,11 +258,12 @@ Existing workout CSV columns are unchanged.
 Body weights are fetched across the full `--years` window on each sync so
 older corrections are included. Repeated dates are updated, and cached
 measurements survive failed requests. Daily dates use the latest workout's
-timezone; override it with `python3 fetch.py --timezone America/New_York`.
+timezone; override it with `uv run fetch.py --timezone America/New_York`.
 
-Auth reuses the `Set-Cookie` returned by login for subsequent requests,
-and sends the same `user-agent` / `x-np-user-agent` headers the iOS app
-does.
+Auth uses a `requests.Session`, which carries the `Set-Cookie` returned
+by login through subsequent requests, and sends the same `user-agent` /
+`x-np-user-agent` headers the iOS app does. GETs retry on transient
+failures with backoff.
 
 ## Known Limitations
 
@@ -310,13 +307,14 @@ does.
 
 PRs welcome. Guiding principles:
 
-- **Keep the viewer stdlib-only.** Python stdlib + Chart.js from a CDN for
-  the viewer; MCP SDK imports belong only in `mcp_server.py`.
+- **Keep the dependency list short and boring.** Declared in
+  `pyproject.toml`, locked in `uv.lock`; `index.html` uses Chart.js from
+  a CDN. The `mcp` SDK stays in the `dev` group.
 - **No build step.** `index.html` is served as-is.
 - **No telemetry, no analytics, no remote logging.** Everything stays
   local.
-- Before opening a PR, run `python3 fetch.py` against your own account
-  and make sure the viewer still renders.
+- Before opening a PR, run `uv run pytest` and `uv run fetch.py` against
+  your own account and make sure the viewer still renders.
 
 See `CHANGELOG.md` for the version history.
 

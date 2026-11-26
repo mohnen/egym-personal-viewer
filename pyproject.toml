@@ -1,0 +1,29 @@
+[project]
+name = "egym-personal-viewer"
+version = "0.1.0"
+description = "Self-contained viewer for your own eGym / NetpulseFitness workout history"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+dependencies = [
+    "filelock>=3.16",
+    "requests>=2.32",
+    "starlette>=0.40",
+    "uvicorn>=0.32",
+    # IANA timezone database for zoneinfo; only needed on Windows, where
+    # CPython does not ship it. Without it every tz-aware lookup falls
+    # back to UTC.
+    "tzdata>=2024.1; sys_platform == 'win32'",
+]
+
+[dependency-groups]
+dev = [
+    # Lets the full test suite run, including the Streamable HTTP
+    # integration checks in test_mcp_server.py. mcp requires 3.10+.
+    "mcp==2.3.0; python_version >= '3.10'",
+    "pytest>=8",
+]
+
+[tool.uv]
+# Scripts are run in place (uv run serve.py); nothing is packaged.
+package = false
