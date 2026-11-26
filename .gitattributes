@@ -1,0 +1,2 @@
+# Keep uv.lock line endings stable across platforms
+uv.lock text eol=lf
