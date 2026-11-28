@@ -132,8 +132,8 @@ a machine rename, say — to backfill the history in place.
 The optional `mcp_server.py` exposes workout summaries, gym days, sets,
 strength-test history, machine history, bio age, daily body-weight history,
 extra measurement snapshots, and a manual refresh tool over Streamable HTTP.
-Workout read tools return compact Markdown and default to pounds; use
-`unit="kg"` for kilograms. `get_extra_metrics` returns the complete snapshot
+Workout read tools return compact Markdown and default to kilograms; use
+`unit="lb"` for pounds. `get_extra_metrics` returns the complete snapshot
 fields as JSON in their original API units.
 
 `get_body_weight()` returns all daily weigh-ins and first-to-latest change;

@@ -55,10 +55,11 @@ def test_timezone_weights_volume_and_points(fx):
     days = mcp.get_gym_days()
     assert '2026-07-20' in days
     assert '2026-07-21' not in days
-    assert '220.5 lb' in days
-    assert '| 2 | 220.5 lb | 7 |' in days
-    assert '22.0 lb' in mcp.get_day('2026-07-20')
-    assert '10.0 kg' in mcp.get_day('2026-07-20', 'kg')
+    assert '100.0 kg' in days
+    assert '| 2 | 100.0 kg | 7 |' in days
+    assert '220.5 lb' in mcp.get_gym_days(unit='lb')
+    assert '10.0 kg' in mcp.get_day('2026-07-20')
+    assert '22.0 lb' in mcp.get_day('2026-07-20', 'lb')
     assert 'No workout' in mcp.get_day('2026-07-21')
 
 
@@ -78,7 +79,7 @@ def test_strength_latest_best_change_single_test_and_sort(fx):
     assert '| Leg Press | 120.0 kg | 2026-07-03 | 150.0 kg | 2026-07-02 | -30.0 kg (-20.0%) | 3 |' in result
     assert '| Chest Press | 50.0 kg | 2026-07-01 | 50.0 kg | 2026-07-01 | — | 1 |' in result
     assert result.index('Leg Press') < result.index('Chest Press')
-    assert '264.6 lb' in mcp.get_strength()
+    assert '264.6 lb' in mcp.get_strength(unit='lb')
     fx.data['strength'].append(strength('Zero', 0, 1))
     fx.data['strength'].append(strength('Zero', 10, 2))
     fx.write()
@@ -130,7 +131,8 @@ def test_body_weight_history_calendar_window_and_units(fx):
     result = mcp.get_body_weight(unit='kg')
     assert 'change: -10.0 kg (-10.0%)' in result
     assert result.index('| 2026-07-01') < result.index('| 2026-07-21')
-    assert '198.4 lb' in mcp.get_body_weight(days=1)
+    assert '90.0 kg' in mcp.get_body_weight(days=1)
+    assert '198.4 lb' in mcp.get_body_weight(days=1, unit='lb')
     assert '2026-07-01' not in mcp.get_body_weight(days=1)
     assert 'positive integer' in mcp.get_body_weight(days=0)
     assert 'unit must' in mcp.get_body_weight(unit='oz')

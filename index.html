@@ -82,7 +82,7 @@
 </head>
 <body>
   <div class="row" style="justify-content: space-between; margin-bottom: 4px;">
-    <h1>eGym Workout Viewer</h1>
+    <h1 id="viewer-title">eGym Workout Viewer</h1>
     <div class="row toolbar">
       <div class="group">
         <span class="muted" style="font-size:12px">Range:</span>
@@ -192,22 +192,22 @@
 
   <footer style="margin-top:32px; text-align:center; font-size:11px; color:var(--muted); opacity:0.7;">
     <a href="license.html" style="color:inherit">MIT</a>
-    · <a href="https://github.com/togabrennan/egym-personal-viewer" style="color:inherit">source</a>
+    · <a href="https://github.com/mohnen/egym-personal-viewer" style="color:inherit">source</a>
     · not affiliated with eGym or Netpulse
   </footer>
 
 <script>
 // Unit state — eGym stores everything in kg; convert for display.
 const KG_TO_LB = 2.2046226218;
-let UNIT = localStorage.getItem("egym_unit") || "lb";
+let UNIT = localStorage.getItem("egym_unit") || "kg";
 const convert = kg => kg == null ? null : (UNIT === "kg" ? Number(kg) : Number(kg) * KG_TO_LB);
 const unitLabel = () => UNIT;
 
-// Theme state. Default = system preference; explicit localStorage choice wins.
+// Theme state. Default = dark; explicit localStorage choice wins.
 function initialTheme() {
   const saved = localStorage.getItem("egym_theme");
   if (saved === "light" || saved === "dark") return saved;
-  return (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+  return "dark";
 }
 let THEME = initialTheme();
 document.documentElement.setAttribute("data-theme", THEME);
@@ -215,8 +215,8 @@ document.documentElement.setAttribute("data-theme", THEME);
 // Time range state.
 const RANGE_DAYS = { "today": 0, "7d": 7, "30d": 30, "90d": 90, "all": null };
 const RANGE_LABELS = { "today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", "all": "All time" };
-let RANGE = localStorage.getItem("egym_range") || "30d";
-if (!(RANGE in RANGE_DAYS)) RANGE = "30d";
+let RANGE = localStorage.getItem("egym_range") || "all";
+if (!(RANGE in RANGE_DAYS)) RANGE = "all";
 
 function rangeCutoff() {
   const days = RANGE_DAYS[RANGE];
@@ -722,6 +722,8 @@ async function load() {
 
   BRAND = data.brand;
   GENERATED_AT = data.generated_at;
+  if (data.member_name) document.getElementById("viewer-title").textContent = "eGym Workouts: " + data.member_name;
+
   ALL_ROWS = data.rows.filter(isMachine);
   // Strength arrives as a full history (multiple readings per machine).
   // Group by normalized machine name; within each, sort chronologically.

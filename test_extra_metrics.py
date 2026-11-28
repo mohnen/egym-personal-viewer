@@ -55,7 +55,9 @@ def test_sync_reflatten_and_mcp_roundtrip_with_partial_failure(snapshots, tmp_pa
         args = argparse.Namespace(reflatten=False, full=False, years=1, timezone='UTC')
         mocks = {
             'parse_args': args, 'resolve_credentials': ('brand', 'user', 'secret'),
-            'login': 'uid',
+            'login': {'uuid': 'uid', 'firstName': 'Demo', 'lastName': 'User',
+                      'homeClubName': 'Demo Gym', 'chainName': 'Demo Chain',
+                      'homeClubUuid': 'club-1', 'chainUuid': 'chain-1'},
             'load_existing_raw': {'workouts': [{'code': 'w1'}], **snapshots},
             'get_workouts': {'workouts': []}, 'get_strength_history': {},
             'get_bio_age': {}, 'get_body_weight_history': [],
@@ -69,10 +71,16 @@ def test_sync_reflatten_and_mcp_roundtrip_with_partial_failure(snapshots, tmp_pa
         for filename in ('workouts_raw.json', 'workouts.json'):
             saved = json.loads((tmp_path / filename).read_text())
             assert {key: saved[key] for key in snapshots} == snapshots
+            assert saved['member_name'] == 'Demo User'
+            assert saved['member_gym'] == {'home_club_name': 'Demo Gym', 'chain_name': 'Demo Chain',
+                                           'home_club_uuid': 'club-1', 'chain_uuid': 'chain-1'}
         # Use the real cache loader when rebuilding outputs.
         cached = json.loads((tmp_path / 'workouts_raw.json').read_text())
         with patch.object(fetch, 'load_existing_raw', return_value=cached):
             fetch.reflatten()
+        reflattened = json.loads((tmp_path / 'workouts.json').read_text())
+        assert reflattened['member_name'] == 'Demo User'
+        assert reflattened['member_gym']['home_club_name'] == 'Demo Gym'
         assert json.loads(mcp_server.get_extra_metrics()) == snapshots
         assert json.loads(mcp_server.get_extra_metrics('body_measurements')) == \
             {'body_measurements': snapshots['body_measurements']}

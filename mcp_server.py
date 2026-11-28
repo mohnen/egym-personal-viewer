@@ -165,12 +165,12 @@ def get_summary() -> str:
         *[[f"Gym days in last {n} days", len(_recent(grouped, n))] for n in (7, 30, 90)],
         ["Machines used", ", ".join(machines) or "none"],
         ["Daily body-weight measurements", len(weights)],
-        ["Latest body weight", f"{_weight(weights[-1]['weight_kg'], 'lb')} ({weights[-1]['date']})" if weights else "—"],
+        ["Latest body weight", f"{_weight(weights[-1]['weight_kg'], 'kg')} ({weights[-1]['date']})" if weights else "—"],
     ])
 
 
 @_read_tool
-def get_gym_days(days: int = 30, unit: Unit = "lb") -> str:
+def get_gym_days(days: int = 30, unit: Unit = "kg") -> str:
     """List recent local gym days, newest first, with machines, sets, volume, and activity points."""
     data = load()
     _weight(0, unit)
@@ -183,7 +183,7 @@ def get_gym_days(days: int = 30, unit: Unit = "lb") -> str:
 
 
 @_read_tool
-def get_day(date: str, unit: Unit = "lb") -> str:
+def get_day(date: str, unit: Unit = "kg") -> str:
     """Show every set grouped by machine for a local gym date (YYYY-MM-DD)."""
     data = load()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
@@ -207,7 +207,7 @@ def get_day(date: str, unit: Unit = "lb") -> str:
 
 
 @_read_tool
-def get_body_weight(days: int | None = None, unit: Unit = "lb") -> str:
+def get_body_weight(days: int | None = None, unit: Unit = "kg") -> str:
     """Body-weight history and change over the requested calendar days; omit days for all history."""
     data = load()
     _weight(0, unit)
@@ -230,7 +230,7 @@ def get_body_weight(days: int | None = None, unit: Unit = "lb") -> str:
 
 
 @_read_tool
-def get_strength(machine: str | None = None, unit: Unit = "lb") -> str:
+def get_strength(machine: str | None = None, unit: Unit = "kg") -> str:
     """Get tested 1RMs, prior weigh-ins, and 1RM/body-weight ratios; supply a machine for its full history. Names match case-insensitively, exact first then substring."""
     data = load()
     _weight(0, unit)
@@ -267,7 +267,7 @@ def get_strength(machine: str | None = None, unit: Unit = "lb") -> str:
 
 
 @_read_tool
-def get_machine_history(machine: str, days: int = 90, unit: Unit = "lb") -> str:
+def get_machine_history(machine: str, days: int = 90, unit: Unit = "kg") -> str:
     """Show recent working sets, top weight, and volume per local day for a machine. Uses case-insensitive exact or substring matching."""
     data = load()
     _weight(0, unit)
@@ -369,7 +369,7 @@ def create_app(path: str, host: str = "127.0.0.1"):
     from mcp.server.transport_security import TransportSecuritySettings
     from mcp.types import ToolAnnotations
 
-    server = MCPServer("eGym", instructions="Call get_summary first. Weights default to lb; workout days use the recorded timezone.")
+    server = MCPServer("eGym", instructions="Call get_summary first. Weights default to kg; workout days use the recorded timezone.")
     for tool in (get_summary, get_gym_days, get_day, get_strength, get_machine_history, get_bio_age, get_body_weight, get_extra_metrics):
         server.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)(tool)
     server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),

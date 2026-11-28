@@ -143,7 +143,7 @@ def make_session() -> requests.Session:
     return session
 
 
-def login(session: requests.Session, base: str, username: str, password: str) -> str:
+def login(session: requests.Session, base: str, username: str, password: str) -> dict:
     resp = session.post(
         f"{base}/np/exerciser/login",
         data={"username": username, "password": password, "relogin": "false"},
@@ -158,7 +158,9 @@ def login(session: requests.Session, base: str, username: str, password: str) ->
     # would scope it to netpulse only, so pin it as a default header —
     # for netpulse requests the jar writes an equivalent header anyway.
     session.headers["Cookie"] = "; ".join(f"{c.name}={c.value}" for c in resp.cookies)
-    return resp.json()["uuid"]
+    # The response carries profile fields (firstName/lastName/homeClub...) —
+    # the caller picks what it needs; nothing is persisted wholesale.
+    return resp.json()
 
 
 def fetch(session: requests.Session, url: str) -> dict:
@@ -485,7 +487,8 @@ def load_existing_raw() -> dict:
 
 def write_outputs(user_id: str, brand: str, all_workouts: list, strength: list, bio_age: dict,
                   body_weight: list | None = None, body_weight_timezone: str = "UTC",
-                  extra_metrics: dict | None = None) -> None:
+                  extra_metrics: dict | None = None, member_name: str | None = None,
+                  member_gym: dict | None = None) -> None:
     """Write the raw payload plus the flattened JSON/CSV the viewer reads."""
     snapshots = {key: (extra_metrics or {}).get(key, expected_type())
                  for key, (_, _, expected_type) in EXTRA_METRICS.items()}
@@ -494,7 +497,7 @@ def write_outputs(user_id: str, brand: str, all_workouts: list, strength: list, 
         DATA_DIR / "workouts_raw.json",
         json.dumps({"workouts": all_workouts, "strength": strength, "bio_age": bio_age,
                     "body_weight": body_weight or [], "body_weight_timezone": body_weight_timezone,
-                    **snapshots}, indent=2),
+                    "member_name": member_name, "member_gym": member_gym, **snapshots}, indent=2),
     )
 
     # Flattened forms.
@@ -506,6 +509,8 @@ def write_outputs(user_id: str, brand: str, all_workouts: list, strength: list, 
     atomic_write_text(DATA_DIR / "workouts.json", json.dumps({
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "user_id": user_id,
+        "member_name": member_name,
+        "member_gym": member_gym,
         "brand": brand,
         "workout_count": len(all_workouts),
         "rows": rows,
@@ -534,8 +539,9 @@ def reflatten() -> None:
         print("No cached data/workouts_raw.json to reflatten; run a fetch first.", file=sys.stderr)
         sys.exit(1)
 
-    # Carry over the identity fields; they aren't in the raw payload.
-    user_id, brand = "", ""
+    # Carry over the identity fields; they aren't in the raw payload
+    # (member_name may be — the raw file keeps it once a fetch has run).
+    user_id, brand, member_name, member_gym = "", "", None, None
     prior = DATA_DIR / "workouts.json"
     if prior.exists():
         try:
@@ -543,12 +549,15 @@ def reflatten() -> None:
                 meta = json.load(f)
             user_id = meta.get("user_id") or ""
             brand = meta.get("brand") or ""
+            member_name = meta.get("member_name")
+            member_gym = meta.get("member_gym")
         except (json.JSONDecodeError, OSError) as e:
             print(f"Could not read {prior.name} ({e}); writing without user_id/brand.", file=sys.stderr)
 
     print("Reflattening cached raw payload ...", file=sys.stderr)
     write_outputs(user_id, brand, raw.get("workouts") or [], raw.get("strength") or [], raw.get("bio_age") or {},
-                  raw.get("body_weight") or [], raw.get("body_weight_timezone") or "UTC", raw)
+                  raw.get("body_weight") or [], raw.get("body_weight_timezone") or "UTC", raw,
+                  raw.get("member_name") or member_name, raw.get("member_gym") or member_gym)
 
 
 def main() -> None:
@@ -570,7 +579,15 @@ def main() -> None:
 
     session = make_session()
     print(f"Logging in as {username} at {base} ...", file=sys.stderr)
-    user_id = login(session, base, username, password)
+    profile = login(session, base, username, password)
+    user_id = profile["uuid"]
+    member_name = " ".join(n for n in (profile.get("firstName"), profile.get("lastName")) if n) or None
+    member_gym = {
+        key: profile[src] for key, src in (
+            ("chain_name", "chainName"), ("chain_uuid", "chainUuid"),
+            ("home_club_name", "homeClubName"), ("home_club_uuid", "homeClubUuid"))
+        if profile.get(src)
+    } or None
     print(f"Logged in. userId={user_id}", file=sys.stderr)
 
     end = datetime.now(timezone.utc) + timedelta(days=1)
@@ -720,7 +737,8 @@ def main() -> None:
         body_weight = merge_body_weight(existing_body_weight, fresh_body_weight)
     print(f"  {len(flatten_body_weight(body_weight))} daily body weights", file=sys.stderr)
     extra_metrics = get_extra_metrics(session, user_id, existing)
-    write_outputs(user_id, brand, all_workouts, strength, bio_age, body_weight, body_timezone, extra_metrics)
+    write_outputs(user_id, brand, all_workouts, strength, bio_age, body_weight, body_timezone, extra_metrics,
+                  member_name, member_gym)
 
 
 if __name__ == "__main__":

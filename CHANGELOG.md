@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment supplies the SDK instead.
 
 ### Changed
+- The viewer and the MCP tools now default to kg instead of lb, and the
+  viewer defaults to the All-time range and the dark theme instead of
+  30 days and the system preference (saved preferences still win).
 - `fetch.py` talks to the APIs through a `requests.Session`: automatic
   cookie handling, GET retries with backoff on transient failures, and
   connect/read timeouts (previously `urllib` with no timeout).

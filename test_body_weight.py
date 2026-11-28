@@ -46,7 +46,7 @@ def test_failed_refresh_retains_weights_and_reflatten_preserves_them(tmp_path):
         args = argparse.Namespace(reflatten=False, full=False, years=10, timezone=None)
         with patch.object(fetch, 'parse_args', return_value=args), \
              patch.object(fetch, 'resolve_credentials', return_value=('brand', 'user', 'secret')), \
-             patch.object(fetch, 'login', return_value='uid'), \
+             patch.object(fetch, 'login', return_value={'uuid': 'uid'}), \
              patch.object(fetch, 'load_existing_raw', return_value=raw), \
              patch.object(fetch, 'get_workouts', return_value={'workouts': []}), \
              patch.object(fetch, 'get_strength_history', return_value={}), \
